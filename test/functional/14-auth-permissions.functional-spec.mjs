@@ -41,11 +41,13 @@ test("regular user should request reindex command", async () => {
   assert.equal(response.body.type, "REINDEX");
 });
 
-test("regular user should not manage pipelines", async () => {
+test("regular user can list pipeline summaries but cannot write", async () => {
   const token = await getRegularAuthToken();
   const response = await get("/pipelines", { auth: token });
-
-  assert.equal(response.status, 403, JSON.stringify(response.body));
+  assertOk(response);
+  assert.ok(response.body.every(pipeline => !("security" in pipeline) && !("config" in pipeline)));
+  const write = await post("/pipelines", { name: "forbidden" }, { auth: token });
+  assert.equal(write.status, 403);
 });
 
 test("regular user should not manage query adapters", async () => {

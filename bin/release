@@ -1,167 +1,47 @@
-#!/bin/bash
-
-set -e
-
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$SCRIPT_DIR/source/colors.source"
-
-VERBOSE=false
-RELEASE_TYPE=""
-NEW=1
-FORCE=false
-
-IMAGE_NAME="logarys/console-manager"
-DOCKERHUB_NAMESPACE="logarys"
-DOCKERHUB_REPOSITORY="console-manager"
-
-help() {
-  echo "Usage: $0 --version <patch|minor|major> [--republish] [--force] [-v]"
-  echo ""
-  echo "Options:"
-  echo "  --version    Release type: patch, minor, major"
-  echo "  --republish  Release current package.json version again"
-  echo "  --force      Allow push even if Docker Hub tag already exists"
-  echo "  -v           Show command output"
-  echo "  -h, --help   Show help"
-}
-
-log() {
-  echo -e "${BLUE}==>${NC} $1"
-}
-
-success() {
-  echo -e "${GREEN}✔${NC} $1"
-}
-
-error() {
-  echo -e "${RED}✘ $1${NC}"
-}
-
-run() {
-  local cmd="$*"
-
-  log "$cmd"
-
-  if [ "$VERBOSE" = true ]; then
-    bash -c "$cmd"
-  else
-    bash -c "$cmd" >/dev/null 2>&1
-  fi
-
-  success "Done"
-}
-
-dockerhub_tag_exists() {
-  local tag="$1"
-  local url="https://hub.docker.com/v2/repositories/${DOCKERHUB_NAMESPACE}/${DOCKERHUB_REPOSITORY}/tags/${tag}/"
-
-  local status
-  status="$(curl -fsS -o /dev/null -w "%{http_code}" "$url" || true)"
-
-  [[ "$status" == "200" ]]
-}
-
-git_tag_exists() {
-  local tag="$1"
-
-  git rev-parse "$tag" >/dev/null 2>&1
-}
-
-while [[ $# -gt 0 ]]; do
+#!/usr/bin/env bash
+set -Eeuo pipefail
+cd "$(git rev-parse --show-toplevel)"
+image=logarys/console-manager
+remote="${GIT_RELEASE_REMOTE:-origin}"
+type=""
+dry_run=0
+while (($#)); do
   case "$1" in
-    --version)
-      RELEASE_TYPE="$2"
-      shift 2
-      ;;
-    --republish)
-      NEW=0
-      shift
-      ;;
-    --force)
-      FORCE=true
-      shift
-      ;;
-    -v|--verbose)
-      VERBOSE=true
-      shift
-      ;;
-    -h|--help)
-      help
-      exit 0
-      ;;
-    *)
-      error "Unknown option: $1"
-      help
-      exit 1
-      ;;
+    --version) type="${2:?version required}"; shift 2 ;;
+    --dry-run) dry_run=1; shift ;;
+    -v|--verbose) shift ;;
+    --republish|--force) echo "Stable releases are immutable; use a new version." >&2; exit 2 ;;
+    -h|--help) echo "Usage: bin/release --version current|patch|minor|major [--dry-run]"; exit 0 ;;
+    *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
-
-if [[ "$NEW" == "1" && "$RELEASE_TYPE" != "patch" && "$RELEASE_TYPE" != "minor" && "$RELEASE_TYPE" != "major" ]]; then
-  error "You must specify a release type: patch, minor or major"
-  help
-  exit 1
+case "$type" in current|patch|minor|major) ;; *) echo "Specify --version current|patch|minor|major" >&2; exit 2;; esac
+git fetch --tags "$remote"
+current=$(node -p "require('./package.json').version")
+latest=$(git tag --list | sed 's/^v//' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
+base=$(printf '%s\n%s\n' "$current" "${latest:-0.0.0}" | sort -V | tail -1)
+version=$(node -e 'let [a,b,c]=process.argv[1].split(".").map(Number); const t=process.argv[2]; if(t==="major"){a++;b=0;c=0}else if(t==="minor"){b++;c=0}else if(t==="patch"){c++} console.log([a,b,c].join("."))' "$base" "$type")
+if [ "$type" = current ]; then version="$current"; fi
+if git show-ref --verify --quiet "refs/tags/$version" || git show-ref --verify --quiet "refs/tags/v$version"; then echo "Git tag $version already exists" >&2; exit 1; fi
+if [ "$(printf '%s\n%s\n' "${latest:-0.0.0}" "$version" | sort -V | tail -1)" != "$version" ] || [ "$version" = "$latest" ]; then echo "Version must be newer than every published Git tag" >&2; exit 1; fi
+echo "Release $image:$version (package=$current, latest Git tag=${latest:-none})"
+if [ "$dry_run" = 1 ]; then exit 0; fi
+test -z "$(git status --porcelain)" || { echo "Working tree must be clean" >&2; exit 1; }
+branch=$(git symbolic-ref --short HEAD)
+test "$branch" = main || { echo "Release only from main" >&2; exit 1; }
+remote_head=$(git ls-remote "$remote" refs/heads/main | cut -f1)
+test "$remote_head" = "$(git rev-parse HEAD)" || { echo "Synchronize main first" >&2; exit 1; }
+status=$(curl -sS -o /dev/null -w '%{http_code}' "https://hub.docker.com/v2/repositories/$image/tags/$version/")
+test "$status" = 404 || { echo "Docker Hub tag exists or registry check failed: HTTP $status" >&2; exit 1; }
+if [ "$version" != "$current" ]; then
+  npm version "$version" --no-git-tag-version --ignore-scripts
+  git add package.json package-lock.json
+  git commit -m "chore(release): $version"
 fi
-
-if ! command -v curl >/dev/null 2>&1; then
-  error "curl is required to check Docker Hub tags"
-  exit 1
-fi
-
-if [ "$NEW" == "1" ]; then
-  log "Starting $RELEASE_TYPE release"
-  npm version "$RELEASE_TYPE" --no-git-tag-version
-else
-  log "Republishing current version"
-fi
-
-VERSION="$(node -p "require('./package.json').version")"
-
-log "Checking Docker Hub tag ${IMAGE_NAME}:${VERSION}"
-
-if dockerhub_tag_exists "$VERSION"; then
-  if [ "$FORCE" = true ]; then
-    log "Docker Hub tag ${IMAGE_NAME}:${VERSION} already exists, but --force is enabled"
-  else
-    error "Docker Hub tag ${IMAGE_NAME}:${VERSION} already exists. Use --force to overwrite it."
-    exit 1
-  fi
-fi
-
-log "Build docker image"
-run "VERSION=$VERSION docker compose build app"
-
-log "Tag docker image"
-run "docker tag ${IMAGE_NAME}:latest ${IMAGE_NAME}:${VERSION}"
-
-log "Push docker image to Docker Hub"
-run "docker push ${IMAGE_NAME}:${VERSION}"
-
-log "Push latest tag to Docker Hub"
-run "docker push ${IMAGE_NAME}:latest"
-
-success "Docker image pushed: ${IMAGE_NAME}:${VERSION}"
-
-if git_tag_exists "$VERSION"; then
-  if [ "$FORCE" = true ]; then
-    log "Git tag $VERSION already exists, skipping tag creation because --force is enabled"
-  else
-    error "Git tag $VERSION already exists. Use --force to continue without creating it."
-    exit 1
-  fi
-else
-  git tag "$VERSION"
-fi
-
-git add --all
-
-if git diff --cached --quiet; then
-  log "No changes to commit"
-else
-  git commit -m "release: $VERSION"
-fi
-
-git push
-git push --tags
-
-success "Release $VERSION completed"
+sha=$(git rev-parse HEAD)
+docker build --label "org.opencontainers.image.revision=$sha" --label "org.opencontainers.image.version=$version" -t "$image:$version" .
+docker push "$image:$version"
+git tag -a "$version" -m "Release $version" "$sha"
+git push --atomic "$remote" HEAD:refs/heads/main "refs/tags/$version"
+docker tag "$image:$version" "$image:latest"
+docker push "$image:latest"

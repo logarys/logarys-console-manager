@@ -1,16 +1,21 @@
-import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
-import { Filter, ObjectId } from "mongodb";
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from "@nestjs/common";
+import { Filter, MongoServerError, ObjectId } from "mongodb";
+import { validatePipelineConfig, type PipelineRuntimeConfig } from "@logarys/pipeline-validator";
 import { MongoService } from "../mongo/mongo.service.js";
 
 export interface PipelineConfig {
   _id?: ObjectId;
   id?: string;
-  name: string;
+  name?: string;
   enabled: boolean;
   inputType?: string;
   description?: string;
   source?: string;
-  parser?: string;
+  parser?: string | PipelineRuntimeConfig["parser"];
+  mapping?: PipelineRuntimeConfig["mapping"];
+  defaults?: PipelineRuntimeConfig["defaults"];
+  publish?: PipelineRuntimeConfig["publish"];
+  security?: PipelineRuntimeConfig["security"];
   config?: Record<string, unknown>;
   rules?: unknown[];
   createdAt?: Date;
@@ -44,22 +49,38 @@ function buildPipelineLookupFilter(id: string): Filter<PipelineConfig> {
     : { $or: [{ id }, { name: id }] };
 }
 
-function cleanPipelineUpdate(input: Partial<PipelineConfig>): Partial<PipelineConfig> {
-  const update: Partial<PipelineConfig> = { ...input };
-
-  delete update._id;
-  delete update.createdAt;
-  delete update.updatedAt;
-
-  if (typeof update.name === "string") {
-    update.name = update.name.trim();
+function canonicalPipeline(input: Partial<PipelineConfig>, id: string): PipelineConfig {
+  for (const key of ["id", "source", "name"] as const) {
+    if (input[key] !== undefined && typeof input[key] !== "string") throw new BadRequestException(key + " must be a string");
   }
-
-  if (typeof update.id === "string") {
-    update.id = update.id.trim();
+  const name = input.name?.trim() || id;
+  const source = input.source?.trim() || id;
+  const legacy = input.config ?? {};
+  const parser = typeof input.parser === "string"
+    ? { type: input.parser }
+    : input.parser ?? legacy.parser ?? { type: legacy.format ?? "raw" };
+  const runtime = {
+    id, source, enabled: input.enabled ?? true,
+    parser,
+    ...(input.mapping !== undefined ? { mapping: input.mapping } : {}),
+    defaults: { ...(input.defaults ?? {}), source: input.defaults?.source ?? source },
+    publish: input.publish ?? { subject: "logs." + source + ".normalized" },
+    security: input.security ?? { mode: "none" },
+  };
+  const validation = validatePipelineConfig(runtime, { document: true, requireDocumentFields: true });
+  if (!validation.valid) {
+    throw new BadRequestException(validation.errors.map(issue => issue.path + ": " + issue.message));
   }
-
-  return update;
+  return {
+    ...runtime,
+    parser: runtime.parser as PipelineRuntimeConfig["parser"],
+    security: runtime.security as PipelineRuntimeConfig["security"],
+    name,
+    inputType: input.inputType ?? "http",
+    ...(input.description !== undefined ? { description: input.description } : {}),
+    ...(input.rules !== undefined ? { rules: input.rules } : {}),
+    ...(input.config !== undefined ? { config: input.config } : {}),
+  };
 }
 
 function parseBoolean(value: string | boolean | undefined): boolean | undefined {
@@ -97,7 +118,11 @@ export class ConfigManagementService {
     }
 
     if (params.inputType) {
-      filter.inputType = params.inputType;
+      if (params.inputType === "http") {
+        filter.$and = [{ $or: [{ inputType: "http" }, { inputType: { $exists: false } }] }];
+      } else {
+        filter.inputType = params.inputType;
+      }
     }
 
     if (enabled !== undefined) {
@@ -114,63 +139,45 @@ export class ConfigManagementService {
   }
 
   async createPipeline(input: Omit<PipelineConfig, "_id" | "createdAt" | "updatedAt">): Promise<PipelineConfig> {
-    if (!input.name?.trim()) {
-      throw new BadRequestException("Pipeline name is required");
+    for (const key of ["id", "source", "name"] as const) {
+      if (input[key] !== undefined && typeof input[key] !== "string") throw new BadRequestException(key + " must be a string");
     }
-
+    const id = input.id?.trim() || input.source?.trim() || (input.name ? normalizeSlug(input.name) : "");
+    if (!id) throw new BadRequestException("Pipeline id, source or name is required");
     const now = new Date();
-    const id = input.id?.trim() || normalizeSlug(input.name);
-
-    if (!id) {
-      throw new BadRequestException("Pipeline id could not be generated from name");
+    const pipeline = { ...canonicalPipeline(input, id), createdAt: now, updatedAt: now };
+    try {
+      const result = await this.mongo.collection<PipelineConfig>("pipelines").insertOne(pipeline);
+      return { ...pipeline, _id: result.insertedId };
+    } catch (error) {
+      if (error instanceof MongoServerError && error.code === 11000) {
+        throw new ConflictException("Pipeline id or source already exists");
+      }
+      throw error;
     }
-
-    const pipeline: PipelineConfig = {
-      ...input,
-      id,
-      name: input.name.trim(),
-      enabled: input.enabled ?? true,
-      inputType: input.inputType ?? "http",
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    const result = await this.mongo.collection<PipelineConfig>("pipelines").insertOne(pipeline);
-    return { ...pipeline, _id: result.insertedId };
   }
 
   async updatePipeline(id: string, input: Partial<PipelineConfig>): Promise<PipelineConfig> {
-    if (!id?.trim()) {
-      throw new BadRequestException("Pipeline id is required");
+    if (!id?.trim()) throw new BadRequestException("Pipeline id is required");
+    if (Object.keys(input).length === 0) throw new BadRequestException("No pipeline fields provided for update");
+    const current = await this.getPipeline(id);
+    const canonicalId = current.id ?? id;
+    if (input.id !== undefined && input.id !== canonicalId) {
+      throw new BadRequestException("Pipeline id cannot be changed");
     }
-
-    const update = cleanPipelineUpdate(input);
-
-    if (Object.keys(update).length === 0) {
-      throw new BadRequestException("No pipeline fields provided for update");
+    const update = { ...canonicalPipeline({ ...current, ...input }, canonicalId), updatedAt: new Date() };
+    try {
+      const result = await this.mongo.collection<PipelineConfig>("pipelines").findOneAndUpdate(
+        buildPipelineLookupFilter(id), { $set: update }, { returnDocument: "after" },
+      );
+      if (!result) throw new NotFoundException("Pipeline not found: " + id);
+      return result;
+    } catch (error) {
+      if (error instanceof MongoServerError && error.code === 11000) {
+        throw new ConflictException("Pipeline id or source already exists");
+      }
+      throw error;
     }
-
-    if (update.name !== undefined && !update.name.trim()) {
-      throw new BadRequestException("Pipeline name is required");
-    }
-
-    if (update.id !== undefined && !update.id.trim()) {
-      throw new BadRequestException("Pipeline id is required");
-    }
-
-    update.updatedAt = new Date();
-
-    const result = await this.mongo.collection<PipelineConfig>("pipelines").findOneAndUpdate(
-      buildPipelineLookupFilter(id),
-      { $set: update },
-      { returnDocument: "after" },
-    );
-
-    if (!result) {
-      throw new NotFoundException(`Pipeline not found: ${id}`);
-    }
-
-    return result;
   }
 
   async getPipeline(id: string): Promise<PipelineConfig> {

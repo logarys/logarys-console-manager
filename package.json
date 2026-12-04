@@ -1,6 +1,6 @@
 {
   "name": "logarys-console-manager",
-  "version": "0.4.2",
+  "version": "0.5.1",
   "private": true,
   "description": "Logarys console API responsible for UI queries, query adapters, reports, configuration and maintenance operations.",
   "type": "module",
@@ -20,6 +20,7 @@
     "user:password": "node scripts/users.mjs password"
   },
   "dependencies": {
+    "@logarys/pipeline-validator": "^0.2.0",
     "@logarys/query-adapter-contracts": "^0.1.0",
     "@logarys/rsql-mongodb-adapter": "^0.2.*",
     "@nestjs/common": "11.1.*",

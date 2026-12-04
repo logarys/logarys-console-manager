@@ -11,7 +11,7 @@ function createPipelinePayload(prefix = "functional-update-pipeline") {
     enabled: true,
     inputType: "http",
     description: "Pipeline created by update functional tests",
-    source: "functional-tests",
+    source: `${prefix}-${suffix}`,
     parser: "json",
     config: {
       source: "functional-tests",
@@ -44,7 +44,7 @@ test("PUT /pipelines/:id should update a pipeline configuration", async () => {
   assert.equal(response.body.enabled, false);
   assert.equal(response.body.inputType, "nats");
   assert.equal(response.body.source, "orders.logs");
-  assert.equal(response.body.parser, "json");
+  assert.equal(response.body.parser.type, "json");
   assert.equal(response.body.config.subject, "orders.logs");
 });
 
