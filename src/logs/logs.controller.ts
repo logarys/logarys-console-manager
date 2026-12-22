@@ -1,5 +1,7 @@
-import { BadRequestException, Body, Controller, Get, Post, Query, Req } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Get, HttpCode, Post, Query, Req } from "@nestjs/common";
 import { parsePositiveInteger } from "../common/http-error.js";
+import type { AnalyticsInput } from "./analytics-query.js";
+import type { AnalyticsResult } from "./analytics.js";
 import { LogReader, validateText } from "./log-query.js";
 import { LogsService } from "./logs.service.js";
 
@@ -74,6 +76,12 @@ export class LogsController {
   @Post(["logs/search", "api/logs/search"])
   searchWithBody(@Body() input: SearchInput, @Req() request: { user: LogReader }) {
     return this.run(input, request.user);
+  }
+
+  @Post(["logs/analytics", "api/logs/analytics"])
+  @HttpCode(200)
+  analytics(@Body() input: AnalyticsInput, @Req() request: { user: LogReader }): Promise<AnalyticsResult> {
+    return this.logsService.analytics(input, request.user);
   }
 
   private async run(input: SearchInput, reader: LogReader) {

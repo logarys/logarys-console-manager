@@ -31,7 +31,7 @@ npm run dev:up
 docker compose up -d --wait
 npm run test:unit
 npm run test:functional
-LOGARYS_QUERY_TEST_URI=mongodb://127.0.0.1:27017 node --test test/log-partitions.integration.mjs
+LOGARYS_QUERY_TEST_URI=mongodb://127.0.0.1:27017 node --test test/*.integration.mjs
 npm run dev:down
 ```
 
@@ -83,6 +83,47 @@ Use `limit` from 1 to 1,000. Pass `nextCursor` as `cursor` on the next request, 
 The four `GET /reports/errors/` routes end in `by-type`, `by-host`, `by-source` or `progression`. They count error and critical events within the same permissions and date range. Progression accepts `groupBy=hour` or `groupBy=day`.
 
 `POST /query/convert` validates an RSQL expression without reading logs. Administrators can list built-in adapters with `GET /query-adapters`. Extensions must be reviewed, locked and registered at build time. The old runtime installation and loading endpoints return HTTP 410.
+
+## Analytics
+
+Send an authenticated `POST /logs/analytics` with an inclusive ISO start, exclusive ISO end and an explicit time zone. The UI computes the rolling window on each request. For example, the following body counts messages from the orders service in six-hour intervals and breaks them down by host.
+
+```json
+{
+  "from": "2026-04-01T10:30:00Z",
+  "to": "2026-04-08T10:30:00Z",
+  "intervalMinutes": 360,
+  "groupBy": "host",
+  "filter": "service==orders"
+}
+```
+
+- Both charts use the same event window, reader permissions and optional `pipelineId`, `level`, `text` and RSQL `filter`. Group by `level`, `source`, `service`, `environment`, `host`, `pipelineId`, `errorType` or `errorCode`.
+- Choose an interval of 1, 5, 15, 30, 60, 180, 360, 720 or 1440 minutes. Limit each request to 90 days and 180 buckets. The eight-second query budget includes all partitions.
+- The response contains `total`, sparse `histogram` entries with zero-based `index`, `level` and `count`, the ten largest `groups` with `label` and `count`, and `otherCount` for the remainder. A missing group has a null label. Missing buckets are zero. The first bucket begins at `from`. Queries exceeding 64 distinct levels or 10,000 group keys are rejected with HTTP 422. Narrow the selection before retrying.
+
+### Private analysis profiles
+
+Use `GET` and `POST /users/me/analytics-profiles` to list and create profiles. Use `PUT` or `DELETE` on `/users/me/analytics-profiles/:id` to replace or remove one. A user can save 25 unique names of up to 80 characters. Profiles store settings on the owner's user record. Permissions are checked again every time an analysis runs.
+
+```json
+{
+  "name": "Orders by host",
+  "settings": {
+    "period": "7d",
+    "intervalMinutes": 0,
+    "groupBy": "host",
+    "pipelineId": "",
+    "level": "",
+    "text": "",
+    "filter": "service==orders",
+    "hiddenLevels": ["DEBUG"],
+    "selectedGroups": ["value:worker-1"]
+  }
+}
+```
+
+Use a rolling period of `1h`, `6h`, `24h`, `7d`, `30d` or `90d`. Only `custom` requires `from` and `to`. Interval 0 selects automatic sizing in the UI. Slice keys are `value:<label>`, `missing` or `others`. Hidden levels and selected slices control the presentation only.
 
 ## Maintenance
 

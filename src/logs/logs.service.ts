@@ -6,6 +6,8 @@ import { readerView } from "./reader-view.js";
 import { LogDocument } from "./log-document.js";
 import { after, compare, encodeCursor, parseCursor, Position } from "./log-cursor.js";
 import { and, field, LogFilters, LogReader, Partition, planQuery, queryBudget } from "./log-query.js";
+import { aggregateAnalytics, AnalyticsResult } from "./analytics.js";
+import type { AnalyticsInput } from "./analytics-query.js";
 
 interface SearchParams extends Omit<LogFilters, "filter"> {
   query?: string;
@@ -57,6 +59,10 @@ export class LogsService {
 
   async search(params: SearchParams, reader: LogReader): Promise<LogDocument[]> {
     return (await this.page(params, reader)).items;
+  }
+
+  analytics(input: AnalyticsInput, reader: LogReader): Promise<AnalyticsResult> {
+    return aggregateAnalytics(this.mongo, this.queryService, input, reader);
   }
 
   async page(params: SearchParams, reader: LogReader) {

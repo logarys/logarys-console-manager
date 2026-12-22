@@ -1,9 +1,12 @@
+import type { AnalyticsProfile } from "./analytics-profile.js";
+
 export interface User {
   id: string;
   name: string;
   email: string;
   password: string;
   sessionIds?: string[];
+  analyticsProfiles?: AnalyticsProfile[];
   isAdmin: boolean;
   isEnabled: boolean;
   pipelineIds?: string[];

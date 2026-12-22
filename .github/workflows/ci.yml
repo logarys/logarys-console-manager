@@ -29,7 +29,7 @@ jobs:
             if docker exec test-mongo mongosh --quiet --eval 'db.adminCommand("ping").ok'; then break; fi
             sleep 2
           done
-          node --test test/log-partitions.integration.mjs
+          node --test test/*.integration.mjs
       - name: Build production image
         id: image
         run: docker build --pull --tag logarys:ci .

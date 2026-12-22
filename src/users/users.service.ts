@@ -64,13 +64,13 @@ export class UsersService {
   }
 
   async list() {
-    const users = await this.collection().find({}).sort({ name: 1 }).toArray();
+    const users = await this.collection().find({}, { projection: { analyticsProfiles: 0 } }).sort({ name: 1 }).toArray();
 
     return users.map(toSafeUser);
   }
 
   async findById(id: string) {
-    const user = await this.collection().findOne({ id });
+    const user = await this.collection().findOne({ id }, { projection: { analyticsProfiles: 0 } });
 
     if (!user) {
       throw new NotFoundException("User not found");
@@ -80,7 +80,7 @@ export class UsersService {
   }
 
   async findByEmail(email: string) {
-    return this.collection().findOne({ email: email.toLowerCase() });
+    return this.collection().findOne({ email: email.toLowerCase() }, { projection: { analyticsProfiles: 0 } });
   }
 
   async create(dto: CreateUserDto) {
