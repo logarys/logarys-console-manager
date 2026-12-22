@@ -1,544 +1,119 @@
-# logarys-console-manager
+# Logarys Console Manager
 
-`logarys-console-manager` is the Logarys console API.
+The NestJS console API manages users and pipelines, searches MongoDB logs, produces error reports and sends authenticated HTTP maintenance requests. Ingestor and Storage Manager handle the event stream. Console Manager needs no broker connection.
 
-It is responsible for UI-oriented requests:
+## Local development and tests
 
-- authenticating console users with JWT bearer tokens;
-- managing console users in MongoDB;
-- searching logs with a query language such as RSQL;
-- converting external query languages to MongoDB queries through adapters;
-- exposing dashboard reports;
-- managing configuration objects such as pipelines;
-- sending maintenance commands to the Logarys backend through NATS.
+Use Node.js 24, OpenSSL and Docker Compose. The development stack publishes the API on `127.0.0.1:3000` and an unauthenticated MongoDB on `127.0.0.1:27017`. Use a private development machine with disposable data.
 
-This application is designed to work with:
-
-- TypeScript;
-- NestJS;
-- MongoDB;
-- NATS JetStream;
-- `@logarys/query-adapter-contracts`;
-- `@logarys/rsql-mongodb-adapter`.
-
-## Architecture
-
-```txt
-UI / frontend
-  |
-  v
-logarys-console-manager
-  |
-  +--> Auth / users in MongoDB
-  +--> Query adapters
-  +--> MongoDB logs
-  +--> MongoDB configs
-  +--> NATS maintenance commands
-```
-
-The console manager does not ingest logs and should not write raw logs directly.
-
-Log ingestion and storage are handled by other services, for example:
-
-```txt
-logarys-ingestor
-logarys-storage-manager
-logarys-console-manager
-logarys-ui
-```
-
-## Installation
+Generate the local settings once in a new checkout. The command refuses to overwrite an existing `.env`. Keep that file private and out of Git.
 
 ```bash
-npm install
+npm ci --ignore-scripts
+(
+  set -euC
+  umask 077
+  jwt=$(openssl rand -hex 32)
+  password=$(openssl rand -hex 32)
+  sed -e "s/^JWT_SECRET=$/JWT_SECRET=$jwt/" \
+      -e "s/^ADMIN_PASSWORD=$/ADMIN_PASSWORD=$password/" .env.example >.env
+)
 ```
 
-If the Logarys adapter packages are not published yet, install them locally:
+Export your own local file into the shell running the HTTP tests. Compose loads `.env` itself, while the host test runner reads the shell environment.
 
 ```bash
-npm install ../query-adapter-contracts
-npm install ../rsql-mongodb-adapter
-```
-
-## Configuration
-
-Copy the example environment file:
-
-```bash
-cp .env.example .env
-```
-
-Available variables:
-
-```env
-APP_HOST=0.0.0.0
-APP_PORT=3000
-MONGODB_URI=mongodb://localhost:27017
-MONGODB_DATABASE=logarys
-NATS_URL=nats://localhost:4222
-QUERY_ADAPTERS_DIR=/var/lib/logarys/query-adapters
-QUERY_ADAPTER_ALLOWED_GIT_PREFIXES=https://github.com/logarys/,https://gitlab.com/logarys/
-
-# Disabled by default. Enable only in local/dev environments.
-LOGARYS_ENABLE_TEST_DATA_ENDPOINTS=false
-
-# Authentication
-JWT_SECRET=change-this-secret
-JWT_EXPIRES_IN_SECONDS=43200
-
-# Optional first admin initialization. Never auto-overwrites an existing admin.
-ADMIN_INIT_ENABLED=false
-ADMIN_EMAIL=admin@logarys.local
-ADMIN_PASSWORD=change-me-password
-ADMIN_NAME=Administrator
-```
-
-### First admin initialization
-
-The application can create the first administrator automatically at startup.
-
-Enable it only when bootstrapping an environment:
-
-```env
-ADMIN_INIT_ENABLED=true
-ADMIN_EMAIL=admin@logarys.local
-ADMIN_PASSWORD=change-me-password
-ADMIN_NAME=Administrator
-```
-
-Startup behavior:
-
-```txt
-If ADMIN_INIT_ENABLED is not true:
-  do nothing
-
-If ADMIN_INIT_ENABLED is true and no admin exists:
-  create the first admin user
-
-If an admin already exists:
-  do nothing
-```
-
-The initializer never overwrites an existing admin password.
-
-## Authentication
-
-Most routes are protected by JWT bearer authentication.
-
-Login:
-
-```http
-POST /auth/login
-Content-Type: application/json
-```
-
-```json
-{
-  "email": "admin@logarys.local",
-  "password": "change-me-password"
-}
-```
-
-Example response:
-
-```json
-{
-  "accessToken": "jwt-token",
-  "expiresIn": 43200,
-  "user": {
-    "id": "user-id",
-    "name": "Administrator",
-    "email": "admin@logarys.local",
-    "isAdmin": true,
-    "isEnabled": true
-  }
-}
-```
-
-Use the token on protected routes:
-
-```http
-Authorization: Bearer jwt-token
-```
-
-## Permissions
-
-| Action | Admin | Regular user |
-|---|---:|---:|
-| Login | yes | yes |
-| Search logs | yes | yes |
-| Convert/search query | yes | yes |
-| Add/rebuild index | yes | yes |
-| Read own profile | yes | yes |
-| Update own name/email/password | yes | yes |
-| List users | yes | no |
-| Create users | yes | no |
-| Update another user | yes | no |
-| Disable users | yes | no |
-| Manage pipelines | yes | no |
-| Manage query adapters | yes | no |
-| Run admin maintenance commands | yes | no |
-| Load test data endpoint | yes | no |
-
-Disabled users cannot log in, and existing tokens from disabled users are rejected.
-
-## User management API
-
-### List users
-
-Admin only.
-
-```http
-GET /users
-Authorization: Bearer jwt-token
-```
-
-### Create user
-
-Admin only.
-
-```http
-POST /users
-Authorization: Bearer jwt-token
-Content-Type: application/json
-```
-
-```json
-{
-  "name": "John Doe",
-  "email": "john@example.com",
-  "password": "change-me-password",
-  "isAdmin": false,
-  "isEnabled": true
-}
-```
-
-### Update user
-
-Admin only.
-
-```http
-PATCH /users/:id
-Authorization: Bearer jwt-token
-Content-Type: application/json
-```
-
-```json
-{
-  "name": "John Doe",
-  "email": "john@example.com",
-  "password": "new-password",
-  "isAdmin": false,
-  "isEnabled": true
-}
-```
-
-All fields are optional.
-
-### Disable user
-
-Admin only.
-
-```http
-PATCH /users/:id/disable
-Authorization: Bearer jwt-token
-```
-
-### Delete user
-
-Admin only.
-
-```http
-DELETE /users/:id
-Authorization: Bearer jwt-token
-```
-
-### Read own profile
-
-Authenticated users.
-
-```http
-GET /users/me
-Authorization: Bearer jwt-token
-```
-
-### Update own profile
-
-Authenticated users.
-
-Regular users can only update their own `name`, `email`, and `password`.
-
-```http
-PATCH /users/me
-Authorization: Bearer jwt-token
-Content-Type: application/json
-```
-
-```json
-{
-  "name": "John Doe",
-  "email": "john@example.com",
-  "password": "new-password"
-}
-```
-
-## Console user commands
-
-The project includes console commands for user administration.
-
-### Create an admin user
-
-```bash
-npm run user:create -- \
-  --name "Administrator" \
-  --email admin@logarys.local \
-  --password "change-me-password" \
-  --admin
-```
-
-### Create a regular user
-
-```bash
-npm run user:create -- \
-  --name "John Doe" \
-  --email john@example.com \
-  --password "change-me-password"
-```
-
-### Create a disabled user
-
-```bash
-npm run user:create -- \
-  --name "John Doe" \
-  --email john@example.com \
-  --password "change-me-password" \
-  --disabled
-```
-
-### Update a user password
-
-```bash
-npm run user:password -- \
-  --email john@example.com \
-  --password "new-password"
-```
-
-The commands use the same MongoDB environment variables as the API:
-
-```env
-MONGODB_URI=mongodb://localhost:27017
-MONGODB_DATABASE=logarys
-```
-
-## Development
-
-```bash
-npm run start:dev
-```
-
-## Build
-
-```bash
-npm run build
-```
-
-## Test
-
-```bash
-npm test
-```
-
-## Functional tests
-
-Functional tests are stored in `test/functional`.
-
-Run the dev stack:
-
-```bash
+set -a
+. ./.env
+set +a
+docker compose config --quiet
 npm run dev:up
-```
-
-Run functional tests:
-
-```bash
+docker compose up -d --wait
+npm run test:unit
 npm run test:functional
+LOGARYS_QUERY_TEST_URI=mongodb://127.0.0.1:27017 node --test test/log-partitions.integration.mjs
+npm run dev:down
 ```
 
-Use another API URL:
+The partition test creates and drops its own random database. The functional suite creates users, pipelines and sample logs. Run it only against a test environment. `npm test` runs the Compose lifecycle, unit tests and HTTP suite. Use `LOGARYS_CONSOLE_URL` to change the HTTP test target. If a command fails, `npm run dev:down` stops the stack. The MongoDB volume persists, so reuse the existing administrator password on subsequent runs.
 
-```bash
-LOGARYS_CONSOLE_URL=http://localhost:3000 npm run test:functional
-```
+For a host development process, start only MongoDB with `docker compose up -d --wait mongo`, export the same local settings and run `npm run start:dev`. Set the UI's `PUBLIC_CONSOLE_API_URL` to `http://localhost:3000` for this stack.
 
-The functional HTTP helper logs in as an admin user by default so existing protected-route tests can call the API normally.
+## Deployment and configuration
 
-Auth-specific tests can opt out of authentication or use a regular user.
+| Setting | Behavior |
+| --- | --- |
+| `APP_HOST`, `APP_PORT` | Bind address and port, defaulting to `0.0.0.0` and `3000`. |
+| `MONGODB_URI`, `MONGODB_DATABASE` | Use an authenticated database shared with Storage Manager. Default database is `logarys`. |
+| `MONGODB_TLS_CA_FILE` | Mount the trusted CA certificate read-only and set its in-container path to enable verified TLS in Console Manager. |
+| `JWT_SECRET` | Required on every replica. Generate at least 32 random bytes and use a secret store. |
+| `JWT_EXPIRES_IN_SECONDS` | Integer from 1 to 86,400, default 3,600. Invalid values stop startup. |
+| `CONSOLE_UI_ORIGINS` | Comma-separated exact browser origins without paths or trailing slashes. Leave empty for same-origin requests. |
+| `SESSION_COOKIE_SECURE` | Cookies are secure by default. Local HTTP requires both `false` and a non-production environment. |
+| `ADMIN_INIT_ENABLED`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_NAME` | First administrator bootstrap. The local Compose stack requires a password. |
+| `LOGARYS_ENABLE_TEST_DATA_ENDPOINTS` | Enables administrator-only sample data creation. Enabled in the local test stack and disabled by default in the service. |
 
-The suite includes coverage for:
+Serve the production console over HTTPS with `NODE_ENV=production`. Put browser and API on the same site for Strict SameSite cookies. Never expose the local Compose database, test endpoints or bootstrap settings in production. `GET /health/live` checks the process. `GET /health/ready` also probes MongoDB.
 
-- login success and failure;
-- missing bearer token rejection;
-- disabled user login rejection;
-- admin user CRUD;
-- regular user denial on admin-only routes;
-- regular user profile update;
-- regular user access to search/query/reindex routes.
+On a new deployment, enable administrator initialization once. It creates an administrator only if none exists and records a persistent completion marker. Disable initialization and remove the bootstrap credentials after first sign-in. Existing passwords are never overwritten by the initializer.
 
-## Query adapters
+## Sessions and grants
 
-The console manager uses the adapter pattern.
+- Browser clients send `POST /auth/session` with email and password, `X-Logarys-UI: 1` and credentials enabled. The response sets an HttpOnly cookie. Include the same header and credentials on subsequent calls.
+- API clients send `POST /auth/login` with email and password, then use `Authorization: Bearer <accessToken>`.
+- `POST /auth/logout` revokes the active session. Password changes, disabling an account and administrator role changes revoke all of its sessions. The server retains up to 64 session IDs per user and checks current grants on every request.
+- During an upgrade, users sign in again. Assign pipeline IDs explicitly to existing regular accounts before reopening access.
 
-Every query adapter must implement the `QueryAdapter` contract from:
-
-```txt
-@logarys/query-adapter-contracts
-```
-
-Every external adapter package must export a standard factory:
-
-```ts
-import type { QueryAdapter } from "@logarys/query-adapter-contracts";
-import { MyAdapter } from "./my-adapter.js";
-
-export function createAdapter(): QueryAdapter {
-  return new MyAdapter();
-}
-```
-
-At startup, this package registers the default RSQL to MongoDB adapter:
-
-```txt
-@logarys/rsql-mongodb-adapter
-```
-
-## List installed adapters
-
-Admin only.
-
-```http
-GET /query-adapters
-Authorization: Bearer jwt-token
-```
-
-Example response:
+Administrators use `GET /users`, `POST /users`, `PATCH /users/:id`, `PATCH /users/:id/disable` and `DELETE /users/:id`. Set `pipelineIds` when creating an account or replace its grants with a patch. For example, a patch can grant two pipelines.
 
 ```json
-[
-  {
-    "name": "rsql-mongodb",
-    "language": "rsql",
-    "target": "mongodb",
-    "version": "0.1.0"
-  }
-]
+{"pipelineIds":["checkout","payments"]}
 ```
 
-## Load an installed npm package
+Regular users see only assigned pipelines and their events. An empty or missing list grants no access. Each list accepts up to 256 IDs. Source labels do not grant access. Regular users receive restricted fields and pipeline summaries. Administrators can read all pipelines and edit configuration. Pipeline writes require an explicit `security.mode`. Prefer header authentication with a unique source token.
 
-Admin only.
+All users can read and update their own name, email and password through `GET /users/me` and `PATCH /users/me`. Only administrators can change roles, status or grants.
 
-```http
-POST /query-adapters/load
-Authorization: Bearer jwt-token
-Content-Type: application/json
-```
+## Queries and reports
 
-```json
-{
-  "packageName": "@logarys/rsql-mongodb-adapter"
-}
-```
+`GET /logs` and `POST /logs/search` accept free text, RSQL, pipeline ID, severity, ISO timestamps and pagination options. For example, `filter=level==error;service==checkout` matches checkout errors regardless of severity case. `from` is inclusive and `to` exclusive. Both are optional. The console searches legacy logs and rotated collections using event time, including late arrivals.
 
-## Install an adapter from Git
+Use `limit` from 1 to 1,000. Pass `nextCursor` as `cursor` on the next request, retaining the same filters. Stop when it is null. Legacy offsets are capped at 1,000. Searches and reports have an eight-second budget.
 
-Admin only.
+The four `GET /reports/errors/` routes end in `by-type`, `by-host`, `by-source` or `progression`. They count error and critical events within the same permissions and date range. Progression accepts `groupBy=hour` or `groupBy=day`.
 
-```http
-POST /query-adapters/install
-Authorization: Bearer jwt-token
-Content-Type: application/json
-```
+`POST /query/convert` validates an RSQL expression without reading logs. Administrators can list built-in adapters with `GET /query-adapters`. Extensions must be reviewed, locked and registered at build time. The old runtime installation and loading endpoints return HTTP 410.
 
-```json
-{
-  "gitUrl": "https://github.com/logarys/custom-query-adapter.git",
-  "branch": "main"
-}
-```
+## Maintenance
 
-The installer will:
+Only administrators may initiate maintenance. Set the relevant internal URL and a distinct service token for each target.
 
-1. clone the repository;
-2. run `npm ci --omit=dev`;
-3. run `npm run build`;
-4. check the package entrypoint;
-5. load the adapter from `dist/index.js`;
-6. register the adapter in the runtime registry.
+| Request | Settings | Confirmation |
+| --- | --- | --- |
+| `POST /maintenance/reload-pipelines` | `INGESTOR_URL`, `INGESTOR_API_TOKEN` | Reload on one replica, timeout 15 seconds. Other replicas refresh on their own schedules. |
+| `POST /maintenance/reindex` | `STORAGE_MANAGER_URL`, `STORAGE_MANAGER_API_TOKEN` | Storage Manager result, timeout 120 seconds. Check the returned operation result. |
+| `POST /maintenance/rotate` | Storage rotation calendar | Manual rotation is unavailable, HTTP 501. |
 
-For security, only Git URLs matching `QUERY_ADAPTER_ALLOWED_GIT_PREFIXES` are accepted.
-
-## Convert a query
-
-Authenticated users.
-
-```http
-POST /query/convert
-Authorization: Bearer jwt-token
-Content-Type: application/json
-```
-
-```json
-{
-  "language": "rsql",
-  "target": "mongodb",
-  "query": "level==error;host==api-01"
-}
-```
-
-Example response:
-
-```json
-{
-  "filter": {
-    "$and": [
-      {
-        "level": "error"
-      },
-      {
-        "host": "api-01"
-      }
-    ]
-  }
-}
-```
+Use HTTPS with trusted certificates. A missing target, timeout or unconfirmed operation returns HTTP 503. Check the target service before retrying. The standalone development stack omits both targets.
 
 ## User commands inside Docker
 
-When running npm scripts inside the container, pass script arguments after `--` so npm does not parse them as npm options.
+The production image includes the Node.js scripts under `/app/scripts`. Use the administrator UI for routine changes. The recovery CLI accepts passwords as arguments, visible to local process observers, so use it only in a trusted environment. In Bash, read a different password for each operation.
 
 ```bash
-docker exec -it logarys-console-manager npm run user:create -- \
-  --name "Sébastien Kus" \
-  --email "seb@ktoi.fr" \
-  --password "password"
+read -rs -p 'New account password ' account_password
+docker compose exec -T app node scripts/users.mjs create \
+  --name "Log reader" --email reader@example.com --password "$account_password"
+unset account_password
 ```
 
-Create an admin user:
+The creation command also accepts `--admin` and `--disabled`. Assign pipeline IDs separately through the administrator API or UI.
 
 ```bash
-docker exec -it logarys-console-manager npm run user:create -- \
-  --name "Administrator" \
-  --email "admin@logarys.local" \
-  --password "change-me" \
-  --admin
+read -rs -p 'Replacement password ' account_password
+docker compose exec -T app node scripts/users.mjs password \
+  --email reader@example.com --password "$account_password"
+unset account_password
 ```
 
-Update a password:
-
-```bash
-docker exec -it logarys-console-manager npm run user:password -- \
-  --email "seb@ktoi.fr" \
-  --password "new-password"
-```
-
-The runtime Docker image includes the `scripts/` directory so these commands are available in `/app/scripts`.
+The CLI connects directly using `MONGODB_URI` and `MONGODB_DATABASE`. If your database uses a private CA, include the required MongoDB TLS options and mounted CA path in the CLI connection URI.

@@ -1,5 +1,6 @@
-import { Body, Controller, Get, Post, Query } from "@nestjs/common";
+import { BadRequestException, Body, Controller, Get, Post, Query, Req } from "@nestjs/common";
 import { parsePositiveInteger } from "../common/http-error.js";
+import { LogReader, validateText } from "./log-query.js";
 import { LogsService } from "./logs.service.js";
 
 function looksLikeRsql(value?: string): boolean {
@@ -46,81 +47,61 @@ function resolveSearchInputs(filter?: string, query?: string, q?: string, search
   };
 }
 
+interface SearchInput {
+  filter?: string;
+  query?: string;
+  q?: string;
+  search?: string;
+  language?: string;
+  pipelineId?: string;
+  level?: string;
+  from?: string;
+  to?: string;
+  limit?: string | number;
+  skip?: string | number;
+  cursor?: string;
+}
+
 @Controller()
 export class LogsController {
   constructor(private readonly logsService: LogsService) {}
 
   @Get(["logs", "api/logs"])
-  async search(
-    @Query("filter") filter?: string,
-    @Query("query") query?: string,
-    @Query("q") q?: string,
-    @Query("search") search?: string,
-    @Query("pipelineId") pipelineId?: string,
-    @Query("level") level?: string,
-    @Query("from") from?: string,
-    @Query("to") to?: string,
-    @Query("language") language = "rsql",
-    @Query("limit") limitValue?: string,
-    @Query("skip") skipValue?: string,
-  ) {
-    const limit = parsePositiveInteger(limitValue, 100, 1000);
-    const skip = skipValue === undefined ? 0 : Number(skipValue);
-    const resolved = resolveSearchInputs(filter, query, q, search);
-    const logs = await this.logsService.search({
-      query: resolved.filter,
-      text: resolved.text,
-      pipelineId,
-      level,
-      from,
-      to,
-      language,
-      limit,
-      skip,
-    });
-
-    return {
-      count: logs.length,
-      items: logs.map((log) => ({
-        ...log,
-        humanMessage: this.logsService.humanize(log),
-      })),
-    };
+  search(@Query() input: SearchInput, @Req() request: { user: LogReader }) {
+    return this.run(input, request.user);
   }
 
   @Post(["logs/search", "api/logs/search"])
-  async searchWithBody(
-    @Body("filter") filter?: string,
-    @Body("query") query?: string,
-    @Body("q") q?: string,
-    @Body("search") search?: string,
-    @Body("pipelineId") pipelineId?: string,
-    @Body("level") level?: string,
-    @Body("from") from?: string,
-    @Body("to") to?: string,
-    @Body("language") language = "rsql",
-    @Body("limit") limitValue?: number,
-    @Body("skip") skipValue?: number,
-  ) {
-    const resolved = resolveSearchInputs(filter, query, q, search);
-    const logs = await this.logsService.search({
+  searchWithBody(@Body() input: SearchInput, @Req() request: { user: LogReader }) {
+    return this.run(input, request.user);
+  }
+
+  private async run(input: SearchInput, reader: LogReader) {
+    if (!input || typeof input !== "object" || Array.isArray(input)) throw new BadRequestException("Invalid log query");
+    for (const key of ["filter", "query", "q", "search"] as const) validateText(input[key], key);
+    for (const key of ["limit", "skip"] as const) {
+      const value = input[key];
+      if (value !== undefined && typeof value !== "number" && (typeof value !== "string" || !/^\d+$/.test(value))) {
+        throw new BadRequestException(`Invalid ${key}`);
+      }
+    }
+    const resolved = resolveSearchInputs(input.filter, input.query, input.q, input.search);
+    const { items, nextCursor } = await this.logsService.page({
       query: resolved.filter,
       text: resolved.text,
-      pipelineId,
-      level,
-      from,
-      to,
-      language,
-      limit: Math.min(Math.max(limitValue ?? 100, 1), 1000),
-      skip: skipValue ?? 0,
-    });
-
+      pipelineId: input.pipelineId,
+      level: input.level,
+      from: input.from,
+      to: input.to,
+      language: input.language,
+      limit: parsePositiveInteger(input.limit, 100, 1000),
+      skip: Number(input.skip ?? 0),
+      cursor: input.cursor,
+    }, reader);
     return {
-      count: logs.length,
-      items: logs.map((log) => ({
-        ...log,
-        humanMessage: this.logsService.humanize(log),
-      })),
+      count: items.length,
+      nextCursor,
+      items: items.map((log) => ({ ...log, humanMessage: this.logsService.humanize(log) })),
     };
   }
 }

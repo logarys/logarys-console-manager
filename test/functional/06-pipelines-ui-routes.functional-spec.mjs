@@ -25,6 +25,7 @@ function createPipelinePayload(prefix = "functional-ui-pipeline") {
     id: `${prefix}-${suffix}`,
     name: `${prefix}-${suffix}`,
     enabled: true,
+    security: { mode: "none" },
     inputType: "http",
     description: "Pipeline created by functional tests",
     config: {

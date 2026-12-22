@@ -1,25 +1,24 @@
-import { Body, Controller, Post, UseGuards } from "@nestjs/common";
+import { Controller, NotImplementedException, Post, UseGuards } from "@nestjs/common";
 import { AdminGuard } from "../auth/admin.guard.js";
 import { MaintenanceService } from "./maintenance.service.js";
 
 @Controller("maintenance")
+@UseGuards(AdminGuard)
 export class MaintenanceController {
   constructor(private readonly maintenance: MaintenanceService) {}
 
   @Post("reload-pipelines")
-  @UseGuards(AdminGuard)
-  reloadPipelines(@Body() body: Record<string, unknown> = {}) {
-    return this.maintenance.sendCommand("RELOAD_PIPELINES", body);
+  reloadPipelines() {
+    return this.maintenance.run("reload");
   }
 
   @Post("reindex")
-  reindex(@Body() body: Record<string, unknown> = {}) {
-    return this.maintenance.sendCommand("REINDEX", body);
+  reindex() {
+    return this.maintenance.run("reindex");
   }
 
   @Post("rotate")
-  @UseGuards(AdminGuard)
-  rotate(@Body() body: Record<string, unknown> = {}) {
-    return this.maintenance.sendCommand("ROTATE", body);
+  rotate() {
+    throw new NotImplementedException("Rotation follows the storage calendar. Manual rotation is unavailable.");
   }
 }

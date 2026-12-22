@@ -85,7 +85,7 @@ test("LogsService reads rotated log collections and flattens storage-manager doc
     text: "Database connection failed",
     limit: 100,
     skip: 0,
-  });
+  }, { isAdmin: true });
 
   assert.equal(logs.length, 1);
   assert.equal(logs[0].pipelineId, "locafire-docker");
@@ -132,11 +132,59 @@ test("LogsService remaps RSQL filters for rotated storage-manager log documents"
     query: "message==*Database*;level==ERROR;service==api",
     limit: 100,
     skip: 0,
-  });
+  }, { isAdmin: true });
 
   assert.deepEqual(mongo.calls[0].filter, {
     "payload.normalizedLog.message": /Database/i,
-    "payload.normalizedLog.level": "ERROR",
+    "payload.normalizedLog.level": /^ERROR$/i,
     "payload.normalizedLog.context.service": "api",
   });
+});
+
+test("Require an authenticated principal and default unassigned readers to no results", async () => {
+  const mongo = new FakeMongoService({logs: [], logs_2026_05_01: []});
+  const service = new LogsService(mongo, queryService);
+  const input = { limit: 10, skip: 0, isAdmin: true, pipelineIds: ["spoofed"] };
+  await assert.rejects(service.page(input), /Unauthorized/);
+  assert.deepEqual(await service.page(input, { isAdmin: false }), {items: [], nextCursor: null});
+  assert.equal(mongo.calls.length, 0);
+});
+
+test("Reject unbounded offsets, invalid dates and malformed cursor data", async () => {
+  const service = new LogsService(new FakeMongoService({}), queryService);
+  for (const patch of [
+    {skip: -1}, {skip: 1001}, {skip: 0.1}, {limit: 1001}, {cursor: "invalid"},
+    {skip: 1, cursor: "abc"}, {from: "broken"}, {to: "broken"},
+    {from: "2026-03-01", to: "2026-01-01"}, {pipelineId: {}}, {level: []},
+  ]) {
+    await assert.rejects(
+      service.page({ limit: 10, skip: 0, ...patch }, { isAdmin: true }),
+      (error) => error.getStatus() === 400,
+    );
+  }
+});
+
+test("Prune only trusted event bounds and search late arrivals outside their partition date", async () => {
+  const mongo = new FakeMongoService({
+    logs_2026_05_28: [],
+    logs_2026_05_27: [],
+    audit_2026_05_27_03: [],
+    users: [],
+    private_2026_05_27: [],
+    logarys_storage_collections: [
+      {name: "logs_2026_05_28", eventBoundsVersion: 1, minEventTime: new Date("2026-05-28"), maxEventTime: new Date("2026-05-29")},
+      {name: "logs_2026_05_27", minEventTime: new Date("2026-05-27"), maxEventTime: new Date("2026-05-28")},
+      {name: "audit_2026_05_27_03", eventBoundsVersion: 1, minEventTime: new Date("2026-05-22"), maxEventTime: new Date("2026-05-27")},
+    ],
+  });
+  const service = new LogsService(mongo, queryService);
+  await service.page({ limit: 10, skip: 0, to: "2026-05-23" }, {isAdmin: false, pipelineIds: ["tenant-a"]});
+  assert.deepEqual(mongo.calls.map(c => c.collection).sort(),
+    ["audit_2026_05_27_03", "logarys_storage_collections", "logs_2026_05_27"]);
+  for (const call of mongo.calls.slice(1)) {
+    assert.deepEqual(call.filter.$and, [
+      {"payload.pipelineId": { $in: ["tenant-a"], $not: { $type: "array" } }},
+      {"payload.normalizedLog.timestamp": { $lt: "2026-05-23T00:00:00.000Z" }},
+    ]);
+  }
 });

@@ -23,6 +23,7 @@ export interface PipelineConfig {
 }
 
 export interface PipelineSearchParams {
+  pipelineIds?: string[];
   query?: string;
   name?: string;
   inputType?: string;
@@ -59,13 +60,14 @@ function canonicalPipeline(input: Partial<PipelineConfig>, id: string): Pipeline
   const parser = typeof input.parser === "string"
     ? { type: input.parser }
     : input.parser ?? legacy.parser ?? { type: legacy.format ?? "raw" };
+  if (!input.security?.mode) throw new BadRequestException("Choose an explicit security.mode");
   const runtime = {
     id, source, enabled: input.enabled ?? true,
     parser,
     ...(input.mapping !== undefined ? { mapping: input.mapping } : {}),
     defaults: { ...(input.defaults ?? {}), source: input.defaults?.source ?? source },
     publish: input.publish ?? { subject: "logs." + source + ".normalized" },
-    security: input.security ?? { mode: "none" },
+    security: input.security,
   };
   const validation = validatePipelineConfig(runtime, { document: true, requireDocumentFields: true });
   if (!validation.valid) {
@@ -109,6 +111,7 @@ export class ConfigManagementService {
 
   async listPipelines(params: PipelineSearchParams = {}): Promise<PipelineConfig[]> {
     const filter: Filter<PipelineConfig> = {};
+    if (params.pipelineIds) filter.id = { $in: params.pipelineIds };
     const search = params.query ?? params.name;
     const enabled = parseBoolean(params.enabled);
 

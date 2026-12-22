@@ -1,12 +1,12 @@
-import { Document } from "mongodb";
-
-export interface User extends Document {
+export interface User {
   id: string;
   name: string;
   email: string;
   password: string;
+  sessionIds?: string[];
   isAdmin: boolean;
   isEnabled: boolean;
+  pipelineIds?: string[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -17,6 +17,7 @@ export interface SafeUser {
   email: string;
   isAdmin: boolean;
   isEnabled: boolean;
+  pipelineIds?: string[];
   createdAt: Date;
   updatedAt: Date;
 }
@@ -28,6 +29,7 @@ export function toSafeUser(user: User): SafeUser {
     email: user.email,
     isAdmin: user.isAdmin,
     isEnabled: user.isEnabled,
+    pipelineIds: user.pipelineIds ?? [],
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,
   };

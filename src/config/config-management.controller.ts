@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Put, Query, Req, UseGuards } from "@nestjs/common";
+import { NotFoundException, Body, Controller, Get, Param, Patch, Post, Put, Query, Req, UseGuards } from "@nestjs/common";
 import { AdminGuard } from "../auth/admin.guard.js";
 import { ConfigManagementService, PipelineConfig } from "./config-management.service.js";
 import { parsePositiveInteger } from "../common/http-error.js";
@@ -9,7 +9,7 @@ export class ConfigManagementController {
 
   @Get(["pipelines", "api/pipelines", "configs/pipelines", "api/configs/pipelines"])
   async listPipelines(
-    @Req() request: { user?: { isAdmin?: boolean } },
+    @Req() request: { user?: { isAdmin?: boolean; pipelineIds?: string[] } },
     @Query("query") query?: string,
     @Query("q") q?: string,
     @Query("name") name?: string,
@@ -19,6 +19,7 @@ export class ConfigManagementController {
     @Query("skip") skipValue?: string,
   ) {
     const pipelines = await this.service.listPipelines({
+      pipelineIds: request.user?.isAdmin ? undefined : request.user?.pipelineIds ?? [],
       query: query ?? q,
       name,
       inputType,
@@ -30,9 +31,11 @@ export class ConfigManagementController {
   }
 
   @Get(["pipelines/:id", "api/pipelines/:id", "configs/pipelines/:id", "api/configs/pipelines/:id"])
-  async getPipeline(@Param("id") id: string, @Req() request: { user?: { isAdmin?: boolean } }) {
+  async getPipeline(@Param("id") id: string, @Req() request: { user?: { isAdmin?: boolean; pipelineIds?: string[] } }) {
     const pipeline = await this.service.getPipeline(id);
-    return request.user?.isAdmin ? pipeline : pipelineSummary(pipeline);
+    if (request.user?.isAdmin) return pipeline;
+    if (!pipeline.id || !request.user?.pipelineIds?.includes(pipeline.id)) throw new NotFoundException();
+    return pipelineSummary(pipeline);
   }
 
   @UseGuards(AdminGuard)

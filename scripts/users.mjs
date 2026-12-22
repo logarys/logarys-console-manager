@@ -89,7 +89,7 @@ async function updatePassword() {
   const { client, users } = await connect();
 
   try {
-    const result = await users.updateOne({ email }, { $set: { password: await hashPassword(password), updatedAt: new Date() } });
+    const result = await users.updateOne({ email }, { $set: { password: await hashPassword(password), sessionIds: [], updatedAt: new Date() } });
     if (result.matchedCount === 0) throw new Error(`User not found: ${email}`);
     console.log(`Password updated for: ${email}`);
   } finally {

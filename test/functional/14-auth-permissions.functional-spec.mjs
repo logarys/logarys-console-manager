@@ -33,12 +33,11 @@ test("regular user should convert queries", async () => {
   assert.deepEqual(response.body.filter, { level: "error" });
 });
 
-test("regular user should request reindex command", async () => {
+test("regular user cannot reindex", async () => {
   const token = await getRegularAuthToken();
   const response = await post("/maintenance/reindex", {}, { auth: token });
 
-  assertOk(response);
-  assert.equal(response.body.type, "REINDEX");
+  assert.equal(response.status, 403);
 });
 
 test("regular user can list pipeline summaries but cannot write", async () => {

@@ -1,14 +1,30 @@
-import { Injectable } from "@nestjs/common";
-import { Filter } from "mongodb";
+import { BadRequestException, Injectable, UnprocessableEntityException } from "@nestjs/common";
+import { field, LogFilters, LogReader, planQuery, queryBudget } from "../logs/log-query.js";
+import { visibleText } from "../logs/reader-view.js";
 import { MongoService } from "../mongo/mongo.service.js";
 import { QueryService } from "../query/query.service.js";
-import { LogDocument } from "../logs/log-document.js";
 
-export interface ReportParams {
-  filter?: string;
-  language?: string;
-  from?: string;
-  to?: string;
+export interface ReportParams extends LogFilters {
+  groupBy?: "day" | "hour";
+}
+
+type Dimension = "errorType" | "host" | "source" | "date";
+const MAX_GROUPS = 10_000;
+
+function groupKey(dimension: Dimension, rotated: boolean, groupBy?: string) {
+  if (dimension !== "date") {
+    const path = "$" + field(dimension, rotated);
+    return dimension === "source" && rotated ? { $ifNull: [path, "$source"] } : path;
+  }
+  const timestamp = "$" + field("timestamp", rotated);
+  const fallback = { $ifNull: ["$receivedAt", "$createdAt"] };
+  return {
+    $dateToString: {
+      format: groupBy === "day" ? "%Y-%m-%d" : "%Y-%m-%dT%H:00:00Z",
+      date: { $convert: { input: timestamp, to: "date", onError: fallback, onNull: fallback } },
+      timezone: "UTC",
+    },
+  };
 }
 
 @Injectable()
@@ -18,68 +34,53 @@ export class ReportsService {
     private readonly queryService: QueryService,
   ) {}
 
-  async errorsByType(params: ReportParams) {
-    return this.groupErrorsBy(params, "$errorType");
+  errorsByType(params: ReportParams, reader: LogReader) {
+    return this.count(params, reader, "errorType");
   }
 
-  async errorsByHost(params: ReportParams) {
-    return this.groupErrorsBy(params, "$host");
+  errorsByHost(params: ReportParams, reader: LogReader) {
+    return this.count(params, reader, "host");
   }
 
-  async errorsBySource(params: ReportParams) {
-    return this.groupErrorsBy(params, "$source");
+  errorsBySource(params: ReportParams, reader: LogReader) {
+    return this.count(params, reader, "source");
   }
 
-  async errorsProgression(params: ReportParams, groupBy: "hour" | "day" = "hour") {
-    const match = this.buildMatch(params);
-    const dateFormat = groupBy === "day" ? "%Y-%m-%d" : "%Y-%m-%dT%H:00:00Z";
-
-    return this.mongo.collection<LogDocument>("logs").aggregate([
-      { $match: match },
-      {
-        $group: {
-          _id: { $dateToString: { format: dateFormat, date: "$timestamp" } },
-          count: { $sum: 1 },
-        },
-      },
-      { $sort: { _id: 1 } },
-      { $project: { _id: 0, date: "$_id", count: 1 } },
-    ]).toArray();
+  errorsProgression(params: ReportParams, reader: LogReader) {
+    if (params.groupBy !== undefined && params.groupBy !== "hour" && params.groupBy !== "day") {
+      throw new BadRequestException("Expected groupBy=day or groupBy=hour");
+    }
+    return this.count(params, reader, "date");
   }
 
-  private async groupErrorsBy(params: ReportParams, field: string) {
-    const match = this.buildMatch(params);
-
-    return this.mongo.collection<LogDocument>("logs").aggregate([
-      { $match: match },
-      { $group: { _id: field, count: { $sum: 1 } } },
-      { $sort: { count: -1 } },
-      { $project: { _id: 0, value: "$_id", count: 1 } },
-    ]).toArray();
-  }
-
-  private buildMatch(params: ReportParams): Filter<LogDocument> {
-    const converted = params.filter
-      ? this.queryService.convert(params.language ?? "rsql", "mongodb", params.filter)
-      : { filter: {} };
-
-    const match: Filter<LogDocument> = {
-      ...(converted.filter as Filter<LogDocument>),
-      level: { $in: ["error", "critical"] },
-    };
-
-    if (params.from || params.to) {
-      match.timestamp = {} as never;
-
-      if (params.from) {
-        (match.timestamp as Record<string, Date>).$gte = new Date(params.from);
-      }
-
-      if (params.to) {
-        (match.timestamp as Record<string, Date>).$lte = new Date(params.to);
+  private async count(params: ReportParams, reader: LogReader, dimension: Dimension) {
+    const deadline = Date.now() + 8_000;
+    const parts = await planQuery(this.mongo, this.queryService, params, reader, deadline, true);
+    const counts = new Map<string | null, number>();
+    for (let i = 0; i < parts.length; i += 4) {
+      const groups = await Promise.all(parts.slice(i, i + 4).map((part) =>
+        this.mongo.collection(part.name).aggregate([
+          { $match: part.filter },
+          { $group: { _id: groupKey(dimension, part.rotated, params.groupBy), count: { $sum: 1 } } },
+          { $limit: MAX_GROUPS + 1 },
+        ], { ...queryBudget(deadline), allowDiskUse: false }).toArray(),
+      ));
+      for (const rows of groups) {
+        for (const row of rows) {
+          const key = row._id == null ? null : reader.isAdmin ? String(row._id) : visibleText(row._id) ?? null;
+          counts.set(key, (counts.get(key) ?? 0) + row.count);
+          if (counts.size > MAX_GROUPS || rows.length > MAX_GROUPS) {
+            throw new UnprocessableEntityException("Too many report groups. Narrow the date range.");
+          }
+        }
       }
     }
-
-    return match;
+    const entries = Array.from(counts);
+    if (dimension === "date") {
+      return entries.sort(([a], [b]) => String(a).localeCompare(String(b)))
+        .map(([date, count]) => ({ date, count }));
+    }
+    return entries.sort(([a, x], [b, y]) => y - x || String(a).localeCompare(String(b)))
+      .map(([value, count]) => ({ value, count }));
   }
 }

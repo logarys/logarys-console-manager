@@ -23,12 +23,11 @@
     "@logarys/pipeline-validator": "^0.2.0",
     "@logarys/query-adapter-contracts": "^0.1.0",
     "@logarys/rsql-mongodb-adapter": "^0.2.*",
-    "@nestjs/common": "11.1.*",
+    "@nestjs/common": "^11.2.14",
     "@nestjs/config": "4.0.*",
-    "@nestjs/core": "11.1.*",
-    "@nestjs/platform-express": "11.1.*",
-    "mongodb": "6.12.*",
-    "nats": "2.29.*",
+    "@nestjs/core": "^11.2.14",
+    "@nestjs/platform-express": "^11.2.14",
+    "mongodb": "^7.8.0",
     "reflect-metadata": "0.2.*",
     "rxjs": "7.8.*"
   },
@@ -39,5 +38,8 @@
   },
   "engines": {
     "node": ">=22"
+  },
+  "overrides": {
+    "proxy-addr": "2.0.8"
   }
 }

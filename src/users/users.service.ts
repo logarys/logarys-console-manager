@@ -10,6 +10,7 @@ export interface CreateUserDto {
   password: string;
   isAdmin?: boolean;
   isEnabled?: boolean;
+  pipelineIds?: string[];
 }
 
 export interface UpdateUserDto {
@@ -18,6 +19,7 @@ export interface UpdateUserDto {
   password?: string;
   isAdmin?: boolean;
   isEnabled?: boolean;
+  pipelineIds?: string[];
 }
 
 @Injectable()
@@ -31,6 +33,34 @@ export class UsersService {
   async ensureIndexes(): Promise<void> {
     await this.collection().createIndex({ id: 1 }, { unique: true });
     await this.collection().createIndex({ email: 1 }, { unique: true });
+  }
+
+  async openSession(user: User, sid: string): Promise<boolean> {
+    // Bind issuance atomically to the password checked at login. Cap concurrent sessions.
+    const result = await this.collection().updateOne(
+      { id: user.id, password: user.password, isEnabled: true },
+      { $push: { sessionIds: { $each: [sid], $slice: -64 } } },
+    );
+    return result.matchedCount === 1;
+  }
+
+  async closeSession(id: string, sid: string): Promise<void> {
+    await this.collection().updateOne({ id }, { $pull: { sessionIds: sid } });
+  }
+
+  private scopes(value: unknown): string[] {
+    if (!Array.isArray(value) || value.length > 256 || value.some(id =>
+      typeof id !== "string" || !id.trim() || id.length > 128 || id.trim() !== id
+    )) throw new BadRequestException("Invalid pipelineIds");
+    return [...new Set<string>(value)];
+  }
+
+  private validateFlags(dto: UpdateUserDto): void {
+    for (const key of ["isAdmin", "isEnabled"] as const) {
+      if (dto[key] !== undefined && typeof dto[key] !== "boolean") {
+        throw new BadRequestException(key + " must be a boolean");
+      }
+    }
   }
 
   async list() {
@@ -54,6 +84,7 @@ export class UsersService {
   }
 
   async create(dto: CreateUserDto) {
+    this.validateFlags(dto);
     this.validateCreate(dto);
 
     const email = dto.email.toLowerCase();
@@ -69,6 +100,7 @@ export class UsersService {
       name: dto.name.trim(),
       email,
       password: await PasswordService.hash(dto.password),
+      pipelineIds: this.scopes(dto.pipelineIds ?? []),
       isAdmin: dto.isAdmin ?? false,
       isEnabled: dto.isEnabled ?? true,
       createdAt: now,
@@ -81,6 +113,7 @@ export class UsersService {
   }
 
   async update(id: string, dto: UpdateUserDto) {
+    this.validateFlags(dto);
     const current = await this.findById(id);
     const update: Partial<User> = { updatedAt: new Date() };
 
@@ -108,6 +141,11 @@ export class UsersService {
       update.email = email;
     }
 
+    if (dto.pipelineIds !== undefined) update.pipelineIds = this.scopes(dto.pipelineIds);
+    if (dto.password !== undefined || dto.isEnabled === false ||
+        (dto.isAdmin !== undefined && dto.isAdmin !== current.isAdmin)) {
+      update.sessionIds = [];
+    }
     if (dto.password !== undefined) {
       this.validatePassword(dto.password);
       update.password = await PasswordService.hash(dto.password);
@@ -162,7 +200,7 @@ export class UsersService {
   }
 
   private validatePassword(password: string): void {
-    if (!password || password.length < 8) {
+    if (typeof password !== "string" || password.length > 1024 || password.length < 8) {
       throw new BadRequestException("Password must contain at least 8 characters");
     }
   }

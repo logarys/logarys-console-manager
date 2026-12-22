@@ -1,50 +1,30 @@
-FROM node:24-bookworm-slim AS dependencies
-
+FROM node:24-alpine AS dependencies
 WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
-COPY package*.json ./
-
-RUN npm ci
-
-
-FROM node:24-bookworm-slim AS build
-
+FROM node:24-alpine AS build
 WORKDIR /app
-
-COPY --from=dependencies /app/node_modules ./node_modules
-COPY . .
-
+COPY package.json package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY tsconfig.json tsconfig.build.json ./
+COPY src ./src
 RUN npm run build
 
-
-FROM node:24-bookworm-slim AS runtime
-
+FROM node:24-alpine AS runtime
+# Keep runtime OS patches current and remove bundled package managers.
+RUN apk upgrade --no-cache \
+  && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /opt/yarn-v* \
+  && rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg
 WORKDIR /app
-
 ENV NODE_ENV=production
-ENV APP_HOST=0.0.0.0
-ENV APP_PORT=3000
+ENV APP_HOST=0.0.0.0 APP_PORT=3000
 
-RUN apt-get update \
-  && apt-get install -y --no-install-recommends git ca-certificates \
-  && rm -rf /var/lib/apt/lists/*
-
-COPY package*.json ./
-
-RUN npm ci --omit=dev \
-  && npm cache clean --force
-
+COPY package.json LICENSE ./
+COPY --from=dependencies /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
-COPY --from=build /app/scripts ./scripts
-COPY --from=build /app/README.md ./README.md
-COPY --from=build /app/CONTRIBUTE.md ./CONTRIBUTE.md
-COPY --from=build /app/LICENSE ./LICENSE
-
-RUN mkdir -p /var/lib/logarys/query-adapters \
-  && chown -R node:node /app /var/lib/logarys
+COPY scripts/*.mjs ./scripts/
 
 USER node
-
 EXPOSE 3000
-
 CMD ["node", "dist/main.js"]

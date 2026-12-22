@@ -9,6 +9,7 @@ function createPipelinePayload(prefix = "functional-update-pipeline") {
     id: `${prefix}-${suffix}`,
     name: `${prefix}-${suffix}`,
     enabled: true,
+    security: { mode: "none" },
     inputType: "http",
     description: "Pipeline created by update functional tests",
     source: `${prefix}-${suffix}`,
