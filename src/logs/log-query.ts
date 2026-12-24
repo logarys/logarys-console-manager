@@ -7,6 +7,8 @@ import type { QueryService } from "../query/query.service.js";
 export interface LogReader {
   isAdmin: boolean;
   pipelineIds?: readonly string[];
+  // A restricted client can query all granted pipelines without probing hidden fields.
+  restrictSearchFields?: boolean;
 }
 
 export interface LogFilters {
@@ -109,8 +111,11 @@ function buildFilter(
 ): Document {
   const filters = [remap(converted, rotated) as Document];
   const pipeline = field("pipelineId", rotated);
+  const allowRaw = reader.isAdmin && !reader.restrictSearchFields;
   if (!reader.isAdmin) {
     filters.push({ [pipeline]: { $in: reader.pipelineIds ?? [], $not: { $type: "array" } } });
+  }
+  if (!allowRaw) {
     for (const name of readerFields(converted)) {
       if (name !== "timestamp") filters.push({ [field(name, rotated)]: { $not: SENSITIVE_TEXT } });
     }
@@ -129,10 +134,10 @@ function buildFilter(
     const paths = rotated
       ? ["message", "source", "level", "host", "service", "environment", "raw"]
       : ["message", "normalizedMessage", "source", "service", "host", "errorType", "errorCode"];
-    const terms = paths.filter((path) => reader.isAdmin || path !== "raw").map((path) => ({
-      [field(path, rotated)]: reader.isAdmin ? regex : { $regex: regex, $not: SENSITIVE_TEXT },
+    const terms = paths.filter((path) => allowRaw || path !== "raw").map((path) => ({
+      [field(path, rotated)]: allowRaw ? regex : { $regex: regex, $not: SENSITIVE_TEXT },
     }));
-    if (rotated && reader.isAdmin) terms.push({ source: regex });
+    if (rotated && allowRaw) terms.push({ source: regex });
     filters.push({ $or: terms });
   }
   return and(...filters);

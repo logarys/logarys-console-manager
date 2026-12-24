@@ -3,6 +3,7 @@ import { ConfigModule } from "@nestjs/config";
 import { QueryModule } from "./query/query.module.js";
 import { QueryAdaptersModule } from "./query-adapters/query-adapters.module.js";
 import { LogsModule } from "./logs/logs.module.js";
+import { McpModule } from "./mcp/mcp.module.js";
 import { ReportsModule } from "./reports/reports.module.js";
 import { ConfigManagementModule } from "./config/config-management.module.js";
 import { MaintenanceModule } from "./maintenance/maintenance.module.js";
@@ -20,6 +21,7 @@ import { UsersModule } from "./users/users.module.js";
     QueryAdaptersModule,
     QueryModule,
     LogsModule,
+    McpModule,
     ReportsModule,
     ConfigManagementModule,
     MaintenanceModule,

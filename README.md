@@ -74,6 +74,43 @@ Regular users see only assigned pipelines and their events. An empty or missing 
 
 All users can read and update their own name, email and password through `GET /users/me` and `PATCH /users/me`. Only administrators can change roles, status or grants.
 
+## Read logs over MCP
+
+Console Manager serves a stateless Streamable HTTP endpoint at `/mcp` and `/api/mcp`. Use the latter when the reverse proxy routes only `/api` to the console. Keep both paths behind the console's HTTPS and network access controls. No extra service, database account or sticky session is required.
+
+1. Give a dedicated non-administrator account access to the required pipeline IDs. Sign in through `POST /auth/login` as described above.
+2. Configure a Streamable HTTP client with the endpoint URL and `Authorization: Bearer <accessToken>` on every request. Use a secret store for the token. This endpoint uses existing Logarys API tokens and has no OAuth discovery or cookie sign-in. A token retains its normal API permissions outside MCP.
+3. Renew the token by signing in again after expiry. Use `POST /auth/logout` to revoke it. The server checks the session and current pipeline assignments on every request, including subsequent pages. Clients that send an `Origin` header must match an entry in `CONSOLE_UI_ORIGINS`.
+
+| Tool | Inputs and results |
+| --- | --- |
+| `list_pipelines` | Returns up to 100 pipeline IDs and names. Pass a non-null `nextSkip` as `skip` to continue. |
+| `search_logs` | Returns newest first with `count`, `items` and `nextCursor`. Use `limit` from 1 to 100 (default 20). Pass a non-null `nextCursor` as `cursor` with unchanged filters. |
+| `analyze_logs` | Requires `from`, `to`, `intervalMinutes` and `groupBy`. Uses the same time buckets, grouping options and limits as Analytics below. |
+
+Both log tools accept `pipelineId`, `level`, literal `text`, RSQL `filter`, inclusive `from` and exclusive `to`. Include seconds and a time zone in ISO timestamps, with up to three decimal places. For example, to review errors with the TypeScript SDK installed by `npm ci`, supply a short-lived token in `LOGARYS_ACCESS_TOKEN` and run this from the checkout against the local development API.
+
+```bash
+node --input-type=module <<'JS'
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+const token = process.env.LOGARYS_ACCESS_TOKEN;
+if (!token) throw new Error("Missing LOGARYS_ACCESS_TOKEN");
+const client = new Client({ name: "log-reader", version: "1.0" }, { versionNegotiation: { mode: "auto" } });
+try {
+  await client.connect(new StreamableHTTPClientTransport(new URL("http://127.0.0.1:3000/api/mcp"), {
+    requestInit: { headers: { Authorization: "Bearer " + token } },
+  }));
+  const result = await client.callTool({ name: "search_logs", arguments: { level: "error", limit: 5 } });
+  if (result.isError) throw new Error(result.content[0].text);
+  console.log(result.structuredContent);
+} finally {
+  await client.close();
+}
+JS
+```
+
+MCP exposes no write tools. Even administrators receive reader summaries with restricted predicates. Raw payloads, arbitrary context keys and pipeline configuration are omitted. Messages are clipped at 2,048 characters. Results above 128 KiB of JSON before MCP wrapping return an error so the client can narrow the query. Redaction cannot guarantee removal of all sensitive text. Treat log messages and labels as untrusted data and use only clients authorized to process them.
+
 ## Queries and reports
 
 `GET /logs` and `POST /logs/search` accept free text, RSQL, pipeline ID, severity, ISO timestamps and pagination options. For example, `filter=level==error;service==checkout` matches checkout errors regardless of severity case. `from` is inclusive and `to` exclusive. Both are optional. The console searches legacy logs and rotated collections using event time, including late arrivals.

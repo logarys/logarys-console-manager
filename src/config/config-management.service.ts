@@ -135,7 +135,7 @@ export class ConfigManagementService {
     return this.mongo
       .collection<PipelineConfig>("pipelines")
       .find(filter)
-      .sort({ name: 1 })
+      .sort({ name: 1, _id: 1 })
       .skip(params.skip ?? 0)
       .limit(params.limit ?? 100)
       .toArray();
