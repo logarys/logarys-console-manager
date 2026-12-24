@@ -79,7 +79,7 @@ All users can read and update their own name, email and password through `GET /u
 Console Manager serves a stateless Streamable HTTP endpoint at `/mcp` and `/api/mcp`. Use the latter when the reverse proxy routes only `/api` to the console. Keep both paths behind the console's HTTPS and network access controls. No extra service, database account or sticky session is required.
 
 1. Give a dedicated non-administrator account access to the required pipeline IDs. Sign in through `POST /auth/login` as described above.
-2. Configure a Streamable HTTP client with the endpoint URL and `Authorization: Bearer <accessToken>` on every request. Use a secret store for the token. This endpoint uses existing Logarys API tokens and has no OAuth discovery or cookie sign-in. A token retains its normal API permissions outside MCP.
+2. Configure a Streamable HTTP client with the endpoint URL and `Authorization: Bearer <accessToken>` on every request. Use a secret store for the token. Browser session cookies are never accepted. Deployments can also enable the Keycloak flow below. A token retains its normal API permissions outside MCP.
 3. Renew the token by signing in again after expiry. Use `POST /auth/logout` to revoke it. The server checks the session and current pipeline assignments on every request, including subsequent pages. Clients that send an `Origin` header must match an entry in `CONSOLE_UI_ORIGINS`.
 
 | Tool | Inputs and results |
@@ -110,6 +110,24 @@ JS
 ```
 
 MCP exposes no write tools. Even administrators receive reader summaries with restricted predicates. Raw payloads, arbitrary context keys and pipeline configuration are omitted. Messages are clipped at 2,048 characters. Results above 128 KiB of JSON before MCP wrapping return an error so the client can narrow the query. Redaction cannot guarantee removal of all sensitive text. Treat log messages and labels as untrusted data and use only clients authorized to process them.
+
+### Optional Keycloak access for MCP
+
+Set `LOGARYS_MCP_OIDC` to a JSON object in deployment configuration. Omit the variable to keep only Logarys API authentication. Use a dedicated authorization-code client with PKCE S256 and add the public MCP URL as an access-token audience in Keycloak. Configure a client scope included in the access token. Use the exact callback URI supplied by the MCP client.
+
+```json
+{
+  "issuer": "https://sso.example.com/realms/chatgpt",
+  "resource": "https://logs.example.com/api/mcp",
+  "clientId": "logarys-mcp",
+  "scope": "logarys.read",
+  "users": { "replace-with-keycloak-subject-id": ["orders"] }
+}
+```
+
+The server uses the configured realm's HTTPS signing keys and requires a signed RS256 bearer access token with the expected issuer, audience, authorized party, validity period, subject and scope. Only explicit subject-to-pipeline grants are used. No local account or administrator role is inherited. Changes to this configuration require a restart. Use short token lifetimes because access tokens remain usable until expiry.
+
+The MCP challenge advertises the resource metadata via GET on the resource URL with `?resource_metadata=1`. No additional public route is needed. A trusted proxy can force Keycloak authentication for selected sources by overwriting `X-Logarys-Mcp-Oidc-Only` with `1`. Restrict access to the origin and ensure the proxy cannot be bypassed. All other console routes continue to require their usual Logarys credentials.
 
 ## Queries and reports
 

@@ -1,6 +1,6 @@
 {
   "name": "logarys-console-manager",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "description": "Logarys console API responsible for UI queries, query adapters, reports, configuration and maintenance operations.",
   "type": "module",
@@ -29,6 +29,7 @@
     "@nestjs/config": "4.0.*",
     "@nestjs/core": "^11.2.14",
     "@nestjs/platform-express": "^11.2.14",
+    "jose": "^6.3.1",
     "mongodb": "^7.8.0",
     "reflect-metadata": "0.2.*",
     "rxjs": "7.8.*",
